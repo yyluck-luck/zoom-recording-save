@@ -1,0 +1,12 @@
+{
+  "name": "zoom-recording-save",
+  "version": "0.1.0",
+  "description": "Open a Zoom recording, sign in in Chrome and save an available recording download.",
+  "type": "module",
+  "bin": {"zoom-recording-save": "./cli.js"},
+  "files": ["cli.js", "README.md", "LICENSE"],
+  "engines": {"node": ">=22"},
+  "dependencies": {"playwright-core": "1.62.1"},
+  "scripts": {"test": "node --test test/*.test.js"},
+  "license": "MIT"
+}

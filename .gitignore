@@ -1,0 +1,6 @@
+node_modules/
+.env*
+*.part
+*.mp4
+*.zip
+.DS_Store
