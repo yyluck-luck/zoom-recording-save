@@ -1,6 +1,6 @@
 {
   "name": "zoom-recording-save",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Sign in to Zoom in Chrome and save the current recording using its authenticated media request.",
   "type": "module",
   "bin": {

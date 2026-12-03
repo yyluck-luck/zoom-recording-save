@@ -45,11 +45,34 @@ export async function archive(download, dir) {
 
 const downloadLabel = /^(?:download|下载|下載)(?:\s*(?:recording|录像|錄影|錄製檔|\(\s*\d+\s*(?:files?|个文件|個檔案)?\s*\)))?$/i;
 
-export async function collect(context, start, directory, waitMs = 600000, notify = console.log, transfer = saveMedia) {
+async function postLoginLanding(page) {
+  try {
+    const url = new URL(page.url());
+    if (url.protocol !== 'https:' || !/(^|\.)(zoom\.us|zoom\.com)$/i.test(url.hostname) || recordingUrl(url.href)) return false;
+    // Never navigate away from an identity provider or an unfinished credential form.
+    if (await page.locator('input[type="password"], input[type="email"]').filter({visible:true}).count()) return false;
+    if (/^\/(?:profile|myhome|download)(?:\/|$)/i.test(url.pathname)) return true;
+    const appLink = page.locator('a[href^="zoommtg:"], a[href^="zoomus:"]').filter({visible:true});
+    const launchHeading = page.getByRole('heading', {name:/^(?:(?:launch|open|download)\s+zoom(?:\s+workplace)?|(?:启动|開啟|打开|下載|下载)\s*Zoom(?:\s+Workplace)?)[.!。！]?$/i}).filter({visible:true});
+    return (await appLink.count()) > 0 || (await launchHeading.count()) > 0;
+  } catch { return false; }
+}
+
+export async function collect(context, start, directory, waitMs = 600000, notify = console.log, transfer = saveMedia, returnRequested = () => false) {
   const page = await context.newPage();
   let pending, media;
   const played = new WeakSet();
   const clicked = new WeakMap();
+  const locations = new WeakMap();
+  let returns = 0, lastReturn = 0, lastNotice = Date.now();
+  async function returnToRecording(p) {
+    notify('Returning to your recording in this signed-in browser. No Zoom app is needed.');
+    lastReturn = Date.now();
+    played.delete(p);
+    clicked.delete(p);
+    await p.goto(start, {waitUntil:'domcontentloaded', timeout:30000}).catch(() => {});
+    await p.bringToFront().catch(() => {});
+  }
   function observe(p) {
     p.on('response', async response => {
       try {
@@ -70,8 +93,24 @@ export async function collect(context, start, directory, waitMs = 600000, notify
     const end = Date.now() + waitMs;
     while (!pending && !media && Date.now() < end) {
       if (!context.pages().length) throw Error('Browser closed before a download started.');
+      if (returnRequested()) {
+        const target = page.isClosed() ? context.pages()[0] : page;
+        await returnToRecording(target);
+      }
       for (const p of context.pages()) {
-        if (!recordingUrl(p.url())) continue;
+        const current = p.url();
+        if (locations.get(p)?.url !== current) {
+          locations.set(p, {url:current, since:Date.now()});
+          played.delete(p);
+          clicked.delete(p);
+        }
+        if (!recordingUrl(current)) {
+          if (returns < 3 && Date.now()-lastReturn > 10000 && Date.now()-locations.get(p).since >= 1500 && await postLoginLanding(p)) {
+            returns++;
+            await returnToRecording(p);
+          }
+          continue;
+        }
         if(!played.has(p)) {
           const play=p.getByRole('button',{name:/^(Play|播放)$/i}).filter({visible:true});
           if(await play.count()===1) {
@@ -86,6 +125,10 @@ export async function collect(context, start, directory, waitMs = 600000, notify
           await control.click({timeout:1500});
           clicked.set(p, p.url());
         } catch { /* A login redirect or layout change can invalidate the control. */ }
+      }
+      if (!pending && !media && Date.now()-lastNotice >= 15000) {
+        notify('Waiting for recording playback. If sign-in has finished, press Enter in this terminal to reopen your recording.');
+        lastNotice = Date.now();
       }
       if (!pending) await new Promise(resolve=>setTimeout(resolve, 500));
     }
@@ -127,12 +170,22 @@ async function main(args) {
   const browser = await chromium.launch({channel:'chrome', headless:false}).catch(() => {
     throw Error('Could not open Google Chrome. Install desktop Chrome and try again.');
   });
+  let controls, requested = false;
   try {
     const context = await browser.newContext({acceptDownloads:true});
     console.log('Sign in or enter the recording passcode in Chrome, then start playback if needed. The current recording request is reused only with Zoom. Waiting up to 10 minutes for the media.');
-    const dest = await collect(context, url, dir);
+    if (stdin.isTTY) {
+      controls = createInterface({input:stdin, output:stdout});
+      controls.on('line', () => { requested = true; });
+      console.log('If login leaves you on a Zoom app or account page, press Enter here to return to the recording. You do not need to install Zoom.');
+    }
+    const dest = await collect(context, url, dir, 600000, console.log, saveMedia, () => {
+      const value = requested;
+      requested = false;
+      return value;
+    });
     console.log('Saved', dest, '(' + (await stat(dest)).size + ' bytes)');
-  } finally { await browser.close(); }
+  } finally { controls?.close(); await browser.close(); }
 }
 if (process.argv[1] && fileURLToPath(import.meta.url) === (await import('node:fs')).realpathSync(process.argv[1])) {
   main(process.argv.slice(2)).catch(e => {
