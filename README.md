@@ -1,21 +1,25 @@
 # Zoom Recording Save
 
-粘贴 Zoom 云录像链接，在弹出的 Chrome 窗口完成登录，工具会点击分享页上可用的下载按钮，将录像保存到本机的下载文件夹。
+粘贴 Zoom 云录像链接，在弹出的 Chrome 窗口完成登录，工具会识别播放器实际请求的 MP4，将录像保存到本机的下载文件夹。
 
 ## 一行启动
 
 先安装 [Node.js 22 或更新版本](https://nodejs.org/) 和 [桌面版 Google Chrome](https://www.google.com/chrome/)。在终端运行下面的命令，看到提示后粘贴录像链接并回车。
 
 ```sh
-npx --yes --package=https://codeload.github.com/yyluck-luck/zoom-recording-save/tar.gz/v0.1.0 zoom-recording-save
+npx --yes --package=https://codeload.github.com/yyluck-luck/zoom-recording-save/tar.gz/v0.2.0 zoom-recording-save
 ```
 
 支持 Zoom 的 `/rec/share/` 和 `/rec/play/` 链接。学校或公司账号请在浏览器里完成 SSO、双重验证或录像密码验证。工具使用临时浏览器会话。下载成功后，终端会显示文件路径。
 
-如果页面有多个文件，或按钮语言未被识别，请在弹出的窗口手动选择 MP4 或 ZIP。每次调用保存一个文件。默认保存到 `~/Downloads`，同名文件自动编号。可在命令末尾追加 `--output "/path/to/folder"` 指定目录。程序最多等待十分钟让下载开始，已开始的传输可以继续。
+开始播放后，工具会在内存中复用这条录像请求的 headers/cookies，仅向对应 Zoom 媒体地址下载。页面无需显示下载按钮。支持当前播放器直接请求的 MP4，HLS、DRM 和尚未获得播放权限的录像暂不支持。
 
-如果只能在线播放，请让主持人在该录像的分享设置中打开 **Viewers can download**。下载过程中断时可以重新运行命令。程序等浏览器完成传输，并检查 MP4 或 ZIP 文件头后才写入最终文件。[Zoom 云录像分享说明](https://support.zoom.com/hc/en/article?id=zm_kb&sysparm_article=KB0067567)
+文件分段下载，每段核对 Content-Range 和实际字节数，失败的段自动重试。完成后核对文件头并保存，同名文件自动编号。默认保存到 ~/Downloads，可在命令末尾追加 --output 指定目录。首次运行需要在新浏览器会话中登录，账号验证信息不会导出到文件。
+
+仅保存你有权访问和下载的录像。下载期间请保留浏览器窗口。登录过期或网络持续失败时重新运行，当前版本在同一次运行中重试失败分段，跨进程重启会重新下载。
 
 ## Development
 
-With desktop Chrome installed, run `npm ci`, then `npm test`. The browser test uses a simulated sign-in redirect and an in-memory recording fixture. Run `node cli.js` to try a real recording in a fresh Chrome session.
+With desktop Chrome installed, run `npm ci`, then `npm test`. Seven regression tests cover URL restrictions, incomplete transfers, incorrect Content-Range, chunk retry and reconstruction, filename collisions, browser sign-in redirects, and a playback page with no download button. Browser tests use synthetic sessions and in-memory fixtures; they do not exercise a live institution's SSO. Run `node cli.js` to try a real recording in a fresh Chrome session.
+
+The v0.2.0 transfer module was also checked against one authorized live Zoom recording: 43,550,067 bytes downloaded, matching the SHA-256 of an independently downloaded copy that passed full audio/video decoding. This verifies the real media transfer; the complete fresh-login CLI flow was tested with the synthetic browser fixture above.

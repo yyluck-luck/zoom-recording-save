@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { chromium } from 'playwright-core';
+import { mediaUrl, saveMedia } from './media.js';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
-import { tmpdir, homedir } from 'node:os';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mkdir, mkdtemp, open, link, rm, stat } from 'node:fs/promises';
@@ -44,11 +45,20 @@ export async function archive(download, dir) {
 
 const downloadLabel = /^(?:download|下载|下載)(?:\s*(?:recording|录像|錄影|錄製檔|\(\s*\d+\s*(?:files?|个文件|個檔案)?\s*\)))?$/i;
 
-export async function collect(context, start, directory, waitMs = 600000, notify = console.log) {
+export async function collect(context, start, directory, waitMs = 600000, notify = console.log, transfer = saveMedia) {
   const page = await context.newPage();
-  let pending;
+  let pending, media;
+  const played = new WeakSet();
   const clicked = new WeakMap();
   function observe(p) {
+    p.on('response', async response => {
+      try {
+        if(media || !recordingUrl(p.url()) || !mediaUrl(response.url()) || ![200,206].includes(response.status())) return;
+        if(!/video\/mp4|application\/octet-stream/i.test(response.headers()['content-type'] || '')) return;
+        const headers = await response.request().allHeaders();
+        if(!media) media = {url:response.url(), headers};
+      } catch { /* Navigation can invalidate a response. */ }
+    });
     p.on('download', d => {
       if (!pending && recordingUrl(p.url()) && /\.(mp4|zip)$/i.test(d.suggestedFilename())) pending = d;
     });
@@ -58,10 +68,17 @@ export async function collect(context, start, directory, waitMs = 600000, notify
   try {
     await page.goto(start, {waitUntil:'domcontentloaded', timeout:60000}).catch(() => {});
     const end = Date.now() + waitMs;
-    while (!pending && Date.now() < end) {
+    while (!pending && !media && Date.now() < end) {
       if (!context.pages().length) throw Error('Browser closed before a download started.');
       for (const p of context.pages()) {
         if (!recordingUrl(p.url())) continue;
+        if(!played.has(p)) {
+          const play=p.getByRole('button',{name:/^(Play|播放)$/i}).filter({visible:true});
+          if(await play.count()===1) {
+            await play.click({timeout:1000}).catch(()=>{});
+            played.add(p);
+          }
+        }
         const control = p.getByRole('button', {name:downloadLabel}).or(p.getByRole('link', {name:downloadLabel})).filter({visible:true});
         if (await control.count() !== 1 || !await control.isEnabled().catch(()=>false)) continue;
         if (clicked.get(p) === p.url()) continue;
@@ -72,7 +89,19 @@ export async function collect(context, start, directory, waitMs = 600000, notify
       }
       if (!pending) await new Promise(resolve=>setTimeout(resolve, 500));
     }
-    if (!pending) throw Error('No recording download started. Check the Zoom share page or ask the host to enable viewer downloads.');
+    if(media) {
+      notify('Recording detected. Downloading with this playback session…');
+      let last=0;
+      try {
+        return await archive({
+          suggestedFilename:()=>decodeURIComponent(new URL(media.url).pathname.split('/').pop()),
+          saveAs:output=>transfer(media,output,(received,total)=>{
+            if(Date.now()-last>3000) { notify(Math.floor(received/total*100)+'%'); last=Date.now(); }
+          })
+        },directory);
+      } finally { media.headers={}; media.url=''; }
+    }
+    if (!pending) throw Error('No recording media detected. Complete sign-in, start playback or refresh the page and retry.');
     notify('Saving the recording…');
     return await archive(pending, directory);
   } finally { context.off('page', observe); }
@@ -100,7 +129,7 @@ async function main(args) {
   });
   try {
     const context = await browser.newContext({acceptDownloads:true});
-    console.log('Sign in or enter the recording passcode in Chrome. If Zoom offers several files, select the video download. Waiting up to 10 minutes for a download to start.');
+    console.log('Sign in or enter the recording passcode in Chrome, then start playback if needed. The current recording request is reused only with Zoom. Waiting up to 10 minutes for the media.');
     const dest = await collect(context, url, dir);
     console.log('Saved', dest, '(' + (await stat(dest)).size + ' bytes)');
   } finally { await browser.close(); }
@@ -108,7 +137,7 @@ async function main(args) {
 if (process.argv[1] && fileURLToPath(import.meta.url) === (await import('node:fs')).realpathSync(process.argv[1])) {
   main(process.argv.slice(2)).catch(e => {
     // Browser and network errors can contain signed URLs. Only print our own fixed messages.
-    const safe = /^(Choose the MP4|The downloaded file|Browser closed before|No recording download|Invalid arguments|Enter an HTTPS|Could not open Google)/;
+    const safe = /^(Choose the MP4|The downloaded file|Browser closed before|No recording media|Media transfer failed|Invalid arguments|Enter an HTTPS|Could not open Google)/;
     console.error(safe.test(e.message) ? e.message : 'Download failed. Check the network, destination permissions and free space, then retry.');
     process.exitCode = 1;
   });
